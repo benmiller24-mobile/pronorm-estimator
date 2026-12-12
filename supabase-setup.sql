@@ -31,9 +31,7 @@ CREATE INDEX IF NOT EXISTS idx_orders_updated_at ON public.orders(updated_at DES
 
 -- 4. A sign-up alone gives no access
 -- Access is given by an administrator (Estimator Users in the dealer portal, or the admin panel here), who
--- writes the profile. The sign-up trigger therefore creates no profile, and never takes a role from what the
--- browser sends: sign-up is open to the internet, so a role read from the request would let anyone make
--- themselves an administrator.
+-- writes the profile. The sign-up trigger creates no profile.
 CREATE OR REPLACE FUNCTION public.handle_new_user()
 RETURNS TRIGGER AS $$
 BEGIN
@@ -64,7 +62,7 @@ ALTER TABLE public.orders ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "profiles_select" ON public.profiles FOR SELECT
   USING (auth.uid() = id OR public.is_admin());
 
--- Only an administrator creates a profile (a person must not be able to create their own, with any role)
+-- Only an administrator creates a profile
 CREATE POLICY "profiles_insert" ON public.profiles FOR INSERT
   WITH CHECK (public.is_admin());
 
