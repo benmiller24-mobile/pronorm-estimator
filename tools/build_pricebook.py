@@ -95,8 +95,10 @@ def category(row, legacy, usual):
         if 'filler' in t.lower():
             return 'Filler'
         return 'Accessory'
-    if book == 'Other' and old and old != 'Base-Std':
-        return old  # the books' own headings did not place it; the Estimator's earlier category did
+    if book in ('Other', 'Handles') and old and old != 'Base-Std':
+        # the books' headings did not place it ('Other'), or placed a unit under 'Handles' because its page title
+        # mentions the handle fitting: the Estimator's earlier category for the order number (or its prefix) stands
+        return old
     return PLAIN.get(book, 'Other')
 
 
