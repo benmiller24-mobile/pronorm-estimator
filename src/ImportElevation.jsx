@@ -1,5 +1,6 @@
 import React, { useState, useRef } from 'react';
-import { parseData, RAW_DATA, CATEGORIES, CATEGORY_LABELS, PG_NAMES } from './data.js';
+import { CATEGORIES, CATEGORY_LABELS, PG_NAMES } from './data.js';
+import { newLine } from './pricebook.js';
 import { useAuth } from './AuthContext.jsx';
 import { createOrder } from './useAutoSave.js';
 
@@ -62,7 +63,7 @@ function buildXLineReference(catalog) {
   return xLineBase.map(i => `${i.sku} (${i.width}cm)`).join(', ');
 }
 
-export default function ImportElevation({ onBack, onOrderCreated }) {
+export default function ImportElevation({ onBack, onOrderCreated, book }) {
   const { user } = useAuth();
   const elevInputRefs = [useRef(null), useRef(null), useRef(null), useRef(null)];
   const floorInputRef = useRef(null);
@@ -81,15 +82,9 @@ export default function ImportElevation({ onBack, onOrderCreated }) {
   const [error, setError] = useState(null);
   const [detectedItems, setDetectedItems] = useState([]);
   const [itemSelections, setItemSelections] = useState({});
-  const [parsedCatalog, setParsedCatalog] = useState(null);
+  // Items that can be matched to a drawing: the units and panels of the price book that applies today
+  const parsedCatalog = book.items;
   const [analysisLog, setAnalysisLog] = useState('');
-
-  // Parse catalog once for SKU matching
-  React.useEffect(() => {
-    if (!parsedCatalog) {
-      setParsedCatalog(parseData(RAW_DATA));
-    }
-  }, [parsedCatalog]);
 
   // Simple single-file handler for a specific slot
   const pickFile = (file, setFile, setPreview) => {
@@ -169,7 +164,7 @@ export default function ImportElevation({ onBack, onOrderCreated }) {
       'housing': (cat) => cat === 'Tall-Housing' || cat.startsWith('Tall'),
       'larder': (cat) => cat === 'Base-Larder' || cat === 'Tall-Larder' || cat === 'Base-Std',
       'panel': (cat) => cat === 'Panel' || cat === 'Worktop',
-      'filler': (cat) => cat === 'Filler' || cat === 'Base-Std',
+      'filler': (cat) => cat === 'Filler' || cat === 'Panel' || cat === 'Base-Std',
       'plinth': (cat) => cat === 'Plinth',
       'drawer': (cat) => cat === 'Base-Std',
       'worktop_panel': (cat) => cat === 'Panel' || cat === 'Worktop',
@@ -518,7 +513,7 @@ Return ONLY the JSON array, no other text.`;
                 type: 'larder', suggested_sku: 'UVX 30-76-41', suggestedSku: uvxMatch.sku,
                 suggestedCat: uvxMatch.cat, matchedCatLabel: uvxMatch.catLabel,
                 confidence: 'medium', notes: 'Auto-added: larder pull-out is standard in modern kitchens',
-                alternatives: parsedCatalog.filter(c => c.cat === 'Base-Larder' || (c.cat === 'Base-Std' && /^UVX/.test(c.sku))).slice(0, 20)
+                alternatives: parsedCatalog.filter(c => c.cat === 'Base-Larder' || /^UVX /.test(c.sku)).slice(0, 20)
               });
             }
           }
@@ -535,7 +530,7 @@ Return ONLY the JSON array, no other text.`;
               type: 'filler', suggested_sku: 'PUX 20-76', suggestedSku: puxMatch.sku,
               suggestedCat: puxMatch.cat, matchedCatLabel: puxMatch.catLabel,
               confidence: 'medium', notes: 'Auto-added: filler panels are standard at end of cabinet runs',
-              alternatives: parsedCatalog.filter(c => c.cat === 'Filler' || (c.cat === 'Base-Std' && /^PUX/.test(c.sku))).slice(0, 20)
+              alternatives: parsedCatalog.filter(c => c.cat === 'Filler' || /^PUX /.test(c.sku)).slice(0, 20)
             });
           }
         }
@@ -578,19 +573,7 @@ Return ONLY the JSON array, no other text.`;
         if (!catalogItem) return;
         const qty = sel.qty || 1;
         for (let q = 0; q < qty; q++) {
-          orderItems.push({
-            ...catalogItem,
-            qty: 1,
-            id: Date.now() + Math.random() + idx + q * 0.001,
-            attachedSCs: [],
-            hinge: '',
-            finEnd: '',
-            finEndSSEH: '',
-            finEndSSED: '',
-            finEndMat: 0,
-            pgOverride: '',
-            customPts: '',
-          });
+          orderItems.push({ ...newLine(catalogItem), id: Date.now() + Math.random() + idx + q * 0.001 });
         }
       });
 

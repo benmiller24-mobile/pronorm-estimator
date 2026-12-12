@@ -28,6 +28,8 @@ export function useAutoSave(userId, orderId) {
         clientPhone: orderData.clientPhone || '',
         clientAddress: orderData.clientAddress || '',
         orderRef: orderData.orderRef || '',
+        // the Pronorm sales year whose price book the order is priced with
+        priceYear: orderData.priceYear || undefined,
       });
       const payload = {
         id: orderId,

@@ -1,12 +1,13 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import {
-  RAW_DATA, SPECIAL_CONSTRUCTIONS_RAW, CATEGORIES, CATEGORY_LABELS,
-  CATEGORY_GROUPS, LINES, PG_NAMES, PG_MULTIPLIERS,
-  parseData, parseSpecialConstructions,
-  SSE_DATA, SSE_HEIGHTS,
-} from './data.js';
+import { CATEGORY_LABELS, CATEGORY_GROUPS, LINES, PG_NAMES, PG_MULTIPLIERS } from './data.js';
 import { useAuth } from './AuthContext.jsx';
 import { useAutoSave } from './useAutoSave.js';
+import { usePriceBooks } from './PriceBookContext.jsx';
+import {
+  materialsOf, materialPrice, materialColumn, chosenMaterial, chosenSideMaterial, groupIndexOf, areaOf, unitPrice, hasCustomPoints,
+  lineBaseTotal, lineSpecialTotal, specialPoints, sideHeights, sideDepths, sideItem, sideOf, lineIssues,
+  newLine, repriceRooms, clearRepriceMarks, bookPeriod,
+} from './pricebook.js';
 
 // Inject responsive styles
 if (typeof document !== 'undefined' && !document.getElementById('app-responsive-style')) {
@@ -34,30 +35,6 @@ const C = {
 };
 const FONT = "'DM Sans',system-ui,sans-serif";
 const SERIF = "'Cormorant Garamond','Georgia',serif";
-
-/* ── Panel material finishes (columns in price book, NOT price groups) ── */
-const PANEL_MATERIALS = [
-  { idx: 0, code: 'N',     label: 'N – Laminate' },
-  { idx: 1, code: 'K',     label: 'K – Acrylic' },
-  { idx: 2, code: 'KS',    label: 'KS – Acrylic Special' },
-  { idx: 3, code: 'LU/F1', label: 'LU/F1 – Lacquer/Foil' },
-  { idx: 4, code: 'L',     label: 'L – Lacquer' },
-  { idx: 5, code: 'H',     label: 'H – High Gloss' },
-  { idx: 6, code: 'H1',    label: 'H1 – High Gloss 1' },
-  { idx: 7, code: 'H2/B',  label: 'H2/B – High Gloss 2' },
-  { idx: 8, code: 'F',     label: 'F – Veneer' },
-  { idx: 9, code: 'FE',    label: 'FE – Real Wood' },
-];
-
-/* ── Per-m² panel SKUs (priced per square metre — need W×H input + material) ── */
-const PER_SQM_SKUS = new Set([
-  'ST 10-00-02','ST 16-00-02','ST 25-00-02','ST 50-00-02',
-  'WS 10-00-01','WS 16-00-01','WS 25-00-01','WS 50-00-01',
-  'WS 10-00-02','WS 16-00-02','WS 25-00-02','WS 50-00-02',
-  'WN 16-00-01','WN 16-00-02','WN 25-00-02','WN 50-00-02',
-  'WW 16-00-01','WW 16-00-02','WW 25-00-02','WW 50-00-02',
-  'WR 16-00-02','WR 25-00-02','WR 50-00-02',
-]);
 
 /* ── Dimension-based special construction codes ── */
 const DIMENSION_SC = {
@@ -102,135 +79,33 @@ const FE_OPTIONS = [
   { value: 'LR', label: 'Both' },
 ];
 
-// Build SSE lookup: { heightCode: { depthCode: [code, prices] } }
-const SSE_LOOKUP = {};
-SSE_DATA.forEach(([code, h, d, prices]) => {
-  if (!SSE_LOOKUP[h]) SSE_LOOKUP[h] = {};
-  if (!SSE_LOOKUP[h][d]) SSE_LOOKUP[h][d] = [code, prices];
-});
-
-// Get unique SSE height codes with available depths
-const SSE_HEIGHT_OPTIONS = SSE_HEIGHTS.filter(h => SSE_LOOKUP[h.code]);
-
-// Get available depths for a height code
-function getSSEDepths(heightCode) {
-  const hData = SSE_LOOKUP[heightCode];
-  if (!hData) return [];
-  return Object.keys(hData).map(Number).sort((a, b) => a - b);
-}
-
-// Get SSE price for a specific height, depth, material
-function getSSEPrice(heightCode, depthCode, materialIdx) {
-  const hData = SSE_LOOKUP[heightCode];
-  if (!hData) return 0;
-  const entry = hData[depthCode];
-  if (!entry) return 0;
-  return entry[1][materialIdx] || 0;
-}
-
-// Get SSE code for height+depth
-function getSSECode(heightCode, depthCode) {
-  const hData = SSE_LOOKUP[heightCode];
-  if (!hData) return '';
-  const entry = hData[depthCode];
-  return entry ? entry[0] : '';
-}
-
 // Depth code labels
 const SSE_DEPTH_LABELS = { 10:'100mm', 35:'351mm', 46:'465mm', 47:'475mm', 56:'565mm', 57:'575mm', 71:'715mm', 120:'1200mm' };
 
 /* ── Format helpers ── */
-const fmtPts = n => n.toLocaleString() + ' pts';
+const fmtPts = n => (n === null || n === undefined ? '—' : Number(n).toLocaleString() + ' pts');
 const fmtCost = (pts, cf) => '$' + (pts * cf).toFixed(2);
 
 /* ── Main App ── */
-export default function App({ order, onBack }) {
+export default function App({ order, onBack, book: firstBook }) {
   const { user, profile, signOut } = useAuth();
+  const { years, todayYear, loadBook } = usePriceBooks();
   const orderId = order?.id;
 
-  // Build SKU lookup for hydrating loaded items
-  const skuLookup = useMemo(() => {
-    const catalog = parseData(RAW_DATA);
-    const map = {};
-    catalog.forEach(item => { map[item.sku] = item; });
-    return map;
+  // The price book the order is priced with. Every line is brought up to it when the order opens: order numbers,
+  // product lines, prices and materials come from the book; quantities, sizes and notes stay as entered.
+  const [book, setBook] = useState(firstBook);
+  const [bookBusy, setBookBusy] = useState(false);
+  const [bookError, setBookError] = useState('');
+  const opened = useMemo(() => {
+    const raw = Array.isArray(order?.rooms) && order.rooms.length > 0 ? order.rooms : [{ id: Date.now(), name: 'Kitchen', items: [] }];
+    return repriceRooms(raw, firstBook, order?.pg ?? 3);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  const initRooms = opened.rooms;
 
-  // Build SC lookup for hydrating attached special constructions
-  const scLookup = useMemo(() => {
-    const scs = parseSpecialConstructions(SPECIAL_CONSTRUCTIONS_RAW);
-    const map = {};
-    scs.forEach(sc => { map[sc.code] = sc; });
-    return map;
-  }, []);
-
-  // Hydrate loaded items: ensure cat, catLabel, line, and SC fields are present
-  function hydrateRooms(rawRooms) {
-    if (!Array.isArray(rawRooms) || rawRooms.length === 0) {
-      return [{ id: Date.now(), name: 'Kitchen', items: [] }];
-    }
-    return rawRooms.map(room => ({
-      ...room,
-      items: (room.items || []).map(item => {
-        // Hydrate main item catLabel
-        let hydrated = item;
-        if (!item.catLabel) {
-          const catalogEntry = skuLookup[item.sku];
-          if (catalogEntry) {
-            hydrated = {
-              ...item,
-              cat: item.cat || catalogEntry.cat,
-              catLabel: catalogEntry.catLabel,
-              line: item.line || catalogEntry.line,
-            };
-          } else {
-            // Check if this is a special construction code stored as a top-level item
-            const scEntry = scLookup[item.sku];
-            if (scEntry) {
-              hydrated = {
-                ...item,
-                catLabel: 'Modification',
-                cat: item.cat || 'Special',
-              };
-            } else if (item.cat) {
-              hydrated = { ...item, catLabel: CATEGORY_LABELS[item.cat] || item.cat };
-            } else {
-              hydrated = { ...item, catLabel: 'Modification' };
-            }
-          }
-        }
-        // Hydrate attached special constructions
-        if (hydrated.attachedSCs && hydrated.attachedSCs.length > 0) {
-          hydrated = {
-            ...hydrated,
-            attachedSCs: hydrated.attachedSCs.map(sc => {
-              // If section is already set, SC is complete
-              if (sc.section && sc.description) return sc;
-              // Look up from SC catalog by code
-              const scEntry = scLookup[sc.code];
-              if (scEntry) {
-                return {
-                  ...sc,
-                  description: sc.description || scEntry.description,
-                  points: sc.points ?? scEntry.points,
-                  section: sc.section || scEntry.section,
-                  notes: sc.notes || scEntry.notes,
-                };
-              }
-              return { ...sc, section: sc.section || 'Special', description: sc.description || sc.code };
-            }),
-          };
-        }
-        return hydrated;
-      }),
-    }));
-  }
-
-  // Initialize state from saved order data or defaults
-  const initRooms = hydrateRooms(order?.rooms);
-
-  const [items, setItems] = useState([]);
-  const [specialItems, setSpecialItems] = useState([]);
+  const items = book.items;
+  const specialItems = book.special;
   const [search, setSearch] = useState('');
   const [catFilter, setCatFilter] = useState('all');
   const [lineFilter, setLineFilter] = useState('all');
@@ -275,23 +150,35 @@ export default function App({ order, onBack }) {
   useEffect(() => {
     // Skip initial mount
     if (saveVersion.current === 0) { saveVersion.current = 1; return; }
-    save({ projectName, rooms, pg, cf, showCost, orderNotes, clientName, clientEmail, clientPhone, clientAddress, orderRef });
-  }, [projectName, rooms, pg, cf, showCost, orderNotes, clientName, clientEmail, clientPhone, clientAddress, orderRef, save]);
+    save({ projectName, rooms, pg, cf, showCost, orderNotes, clientName, clientEmail, clientPhone, clientAddress, orderRef, priceYear: book.year });
+  }, [projectName, rooms, pg, cf, showCost, orderNotes, clientName, clientEmail, clientPhone, clientAddress, orderRef, book.year, save]);
 
-  useEffect(() => {
-    setItems(parseData(RAW_DATA));
-    setSpecialItems(parseSpecialConstructions(SPECIAL_CONSTRUCTIONS_RAW));
-  }, []);
+  /* ── Changing the price book of the order ── */
+  const changeBook = async (year) => {
+    if (Number(year) === book.year || bookBusy) return;
+    setBookBusy(true);
+    setBookError('');
+    try {
+      const next = await loadBook(Number(year));
+      setRooms(rs => repriceRooms(rs, next, pg, { mark: false }).rooms);
+      setBook(next);
+    } catch (e) {
+      setBookError(e.message || String(e));
+    }
+    setBookBusy(false);
+  };
+  const repricedCount = useMemo(() => rooms.reduce((n, r) => n + (r.items || []).filter(i => i.repricedFrom !== undefined).length, 0), [rooms]);
+  const dismissRepriced = () => setRooms(rs => clearRepriceMarks(rs));
 
   /* ── Filtered catalog ── */
   const filtered = useMemo(() => {
     let h = items;
     if (catFilter !== 'all') h = h.filter(i => i.cat === catFilter);
-    if (lineFilter !== 'all') h = h.filter(i => i.line === lineFilter);
+    if (lineFilter !== 'all') h = h.filter(i => i.lines.includes(lineFilter));
     if (search.trim()) {
-      const words = search.toLowerCase().split(/\s+/);
+      const words = search.toLowerCase().split(/\s+/).filter(Boolean);
       h = h.filter(i => {
-        const haystack = (i.sku + ' ' + i.catLabel + ' ' + i.line + ' ' + (i.width ? i.width + 'cm' : '')).toLowerCase();
+        const haystack = (i.sku + ' ' + i.catLabel + ' ' + i.line + ' ' + (i.width ? i.width + 'cm' : '') + ' ' + i.desc + ' ' + i.head).toLowerCase();
         // Also create a normalized haystack without spaces in SKU prefix (e.g. "WS 16" → "WS16")
         const haystackNoSpace = haystack.replace(/^([a-z]+)\s+(\d)/, '$1$2');
         return words.every(w => haystack.includes(w) || haystackNoSpace.includes(w));
@@ -326,25 +213,16 @@ export default function App({ order, onBack }) {
   const room = rooms.find(r => r.id === activeRoom) || rooms[0];
 
   const addToRoom = useCallback((item) => {
-    const isSqm = PER_SQM_SKUS.has(item.sku);
-    setRooms(rs => rs.map(r => {
-      if (r.id !== activeRoom) return r;
-      if (isSqm) {
-        const defaultMat = item.prices.findIndex(p => p > 0);
-        const newItem = { ...item, qty: 1, id: Date.now() + Math.random(), isSqm: true, panelW: '', panelH: '', panelMaterial: defaultMat >= 0 ? defaultMat : 0, attachedSCs: [], note: '' };
-        return { ...r, items: [...r.items, newItem] };
-      }
-      // Always create a new line item so each can have its own hinge/finished end
-      const newItem = { ...item, qty: 1, id: Date.now() + Math.random(), attachedSCs: [], hinge: '', finEnd: '', finEndSSEH: '', finEndSSED: '', finEndMat: 0, pgOverride: '', customPts: '', note: '' };
-      setSelectedItemId(newItem.id);
-      return { ...r, items: [...r.items, newItem] };
-    }));
+    // Always a new line, so each can have its own hinge, material, size and visible side
+    const line = newLine(item);
+    setRooms(rs => rs.map(r => (r.id !== activeRoom ? r : { ...r, items: [...r.items, line] })));
+    setSelectedItemId(line.id);
   }, [activeRoom]);
 
   /* ── Attach SC to selected cabinet item ── */
   const addSCToRoom = useCallback((sc) => {
     if (!selectedItemId) return; // no item selected
-    const isDimensionBased = !!DIMENSION_SC[sc.code];
+    const isDimensionBased = !!(DIMENSION_SC[sc.code] || sc.input);
     setRooms(rs => rs.map(r => {
       if (r.id !== activeRoom) return r;
       return {
@@ -400,31 +278,29 @@ export default function App({ order, onBack }) {
       return { ...r, items: r.items.map(x => {
         if (x.id !== itemId) return x;
         const updated = { ...x, [field]: value };
-        // When changing finished end to 'none', clear SSE settings
+        // When changing finished end to 'none', clear the visible-side settings
         if (field === 'finEnd' && !value) {
           updated.finEndSSEH = '';
           updated.finEndSSED = '';
-          updated.finEndMat = 0;
+          updated.finEndMatCode = '';
+          delete updated.finEndMat;
         }
-        // When changing height code, auto-select first available depth + material
+        // A material is kept while the chosen visible side is offered in it. It is assumed only when the
+        // book offers a single material; otherwise the line asks for one.
+        const settleSideMaterial = () => {
+          const side = sideItem(book, Number(updated.finEndSSEH), Number(updated.finEndSSED));
+          const offered = side ? materialsOf(side) : [];
+          const wanted = chosenSideMaterial(updated);
+          const keep = wanted && side && materialPrice(side, wanted) !== null;
+          updated.finEndMatCode = keep ? wanted : (offered.length === 1 ? offered[0].code : '');
+          delete updated.finEndMat;
+        };
         if (field === 'finEndSSEH' && value) {
-          const depths = getSSEDepths(Number(value));
-          const firstDepth = depths.length > 0 ? depths[0] : '';
-          updated.finEndSSED = firstDepth ? String(firstDepth) : '';
-          // Auto-select first material with non-zero price
-          if (firstDepth) {
-            const firstMat = PANEL_MATERIALS.findIndex(m => getSSEPrice(Number(value), firstDepth, m.idx) > 0);
-            updated.finEndMat = firstMat >= 0 ? firstMat : 0;
-          }
+          const depths = sideDepths(book, Number(value));
+          if (!depths.includes(Number(updated.finEndSSED))) updated.finEndSSED = depths.length === 1 ? String(depths[0]) : '';
+          settleSideMaterial();
         }
-        // When changing depth, auto-select first available material
-        if (field === 'finEndSSED' && value && updated.finEndSSEH) {
-          const curPrice = getSSEPrice(Number(updated.finEndSSEH), Number(value), updated.finEndMat || 0);
-          if (curPrice === 0) {
-            const firstMat = PANEL_MATERIALS.findIndex(m => getSSEPrice(Number(updated.finEndSSEH), Number(value), m.idx) > 0);
-            updated.finEndMat = firstMat >= 0 ? firstMat : 0;
-          }
-        }
+        if (field === 'finEndSSED' && value && updated.finEndSSEH) settleSideMaterial();
         return updated;
       }) };
     }));
@@ -551,34 +427,21 @@ export default function App({ order, onBack }) {
     setDragOver(null);
   };
 
-  /* ── Helpers for per-m² items ── */
-  const calcSqm = (item) => {
-    const w = parseFloat(item.panelW) || 0;
-    const h = parseFloat(item.panelH) || 0;
-    return (w * h) / 1000000;
-  };
-  const getItemPG = (item) => item.pgOverride != null && item.pgOverride !== '' ? Number(item.pgOverride) : pg;
-  const itemBaseTotal = (item) => {
-    if (item.customPts != null && item.customPts !== '') return Number(item.customPts) * item.qty;
-    if (item.isSqm) {
-      const sqm = calcSqm(item);
-      const matIdx = item.panelMaterial ?? 0;
-      const pricePerSqm = item.prices[matIdx] || 0;
-      return Math.round(pricePerSqm * sqm * item.qty);
-    }
-    const itemPg = getItemPG(item);
-    return (item.prices[itemPg] || 0) * item.qty;
-  };
-  const itemSCTotal = (item) => {
-    return (item.attachedSCs || []).reduce((s, sc) => s + sc.points * sc.qty, 0);
-  };
-  const itemFinEndTotal = (item) => {
-    if (!item.finEnd || !item.finEndSSEH || !item.finEndSSED) return 0;
-    const price = getSSEPrice(Number(item.finEndSSEH), Number(item.finEndSSED), item.finEndMat || 0);
-    const sides = item.finEnd === 'LR' ? 2 : 1;
-    return price * sides * item.qty;
-  };
+  /* ── Pricing (rules in pricebook.js) ── */
+  const getItemPG = (item) => groupIndexOf(item, pg);
+  const itemBaseTotal = (item) => lineBaseTotal(item, pg);
+  const itemSCTotal = (item) => lineSpecialTotal(item, pg);
+  const itemSide = (item) => sideOf(book, item);
+  const itemFinEndTotal = (item) => { const side = itemSide(item); return side ? side.total : 0; };
   const itemFullTotal = (item) => itemBaseTotal(item) + itemSCTotal(item) + itemFinEndTotal(item);
+  const itemIssues = (item) => lineIssues(book, item, pg, PG_NAMES);
+  // What one unit of a line costs, as shown in the Unit column
+  const unitLabel = (item) => {
+    if (hasCustomPoints(item)) return fmtPts(Number(item.customPts));
+    const { value } = unitPrice(item, pg);
+    if (value === null) return 'no price';
+    return item.isSqm ? fmtPts(value) + '/m²' : fmtPts(value);
+  };
 
   /* ── Totals ── */
   const roomTotal = (r) => (r.items || []).reduce((s, i) => s + itemFullTotal(i), 0);
@@ -592,6 +455,8 @@ export default function App({ order, onBack }) {
   };
   const grandTotal = rooms.reduce((s, r) => s + roomTotal(r), 0);
   const grandCount = rooms.reduce((s, r) => s + roomItemCount(r), 0);
+  // Lines whose price cannot be relied on. While there are any, the total is incomplete and says so.
+  const openLines = rooms.reduce((n, r) => n + (r.items || []).filter(i => itemIssues(i).length > 0).length, 0);
 
   /* ── Get selected item info for SC panel ── */
   const selectedItem = room.items.find(i => i.id === selectedItemId);
@@ -602,33 +467,36 @@ export default function App({ order, onBack }) {
     const costTh = showCost ? '<th class="r">Cost</th>' : '';
     const costTd = (pts) => showCost ? '<td class="r">' + fmtCost(pts, cf / 100) + '</td>' : '';
 
+    const esc = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const cols = showCost ? 8 : 7;
+
     function buildItemRows(i) {
-      const matIdx = i.panelMaterial ?? 0;
-      const matPr = i.isSqm ? (i.prices[matIdx] || 0) : 0;
-      const sqmVal = i.isSqm ? ((parseFloat(i.panelW)||0)*(parseFloat(i.panelH)||0)/1000000) : 0;
-      const matName = i.isSqm ? (PANEL_MATERIALS.find(m=>m.idx===matIdx)||{}).code||'' : '';
-      const sqmNote = i.isSqm ? ' <span style="color:#4a6fa5;font-size:11px">[' + matName + ' · ' + sqmVal.toFixed(4) + ' m²]</span>' : '';
-      const itemPg = getItemPG(i);
-      const unitLabel = (i.customPts != null && i.customPts !== '') ? fmtPts(Number(i.customPts)) + '*' : i.isSqm ? fmtPts(matPr) + '/m²' : fmtPts(i.prices[itemPg] || 0);
+      const area = i.isSqm ? areaOf(i) : null;
+      const mat = i.kind === 'mat' ? chosenMaterial(i) : null;
+      const bits = [];
+      if (mat) bits.push(esc(mat));
+      if (area) bits.push(area.real.toFixed(4) + ' m²' + (area.minApplied ? ', charged as ' + area.charged.toFixed(2) + ' m² (minimum)' : ''));
+      const detail = bits.length ? ' <span style="color:#4a6fa5;font-size:11px">[' + bits.join(' · ') + ']</span>' : '';
+      const unit = unitLabel(i) + (hasCustomPoints(i) ? '*' : '');
       const hingeLabel = i.hinge === 'L' ? 'Left' : i.hinge === 'R' ? 'Right' : '—';
       const feLabel = i.finEnd === 'L' ? 'Left' : i.finEnd === 'R' ? 'Right' : i.finEnd === 'LR' ? 'Both' : '—';
-      const feCode = (i.finEnd && i.finEndSSEH && i.finEndSSED) ? getSSECode(Number(i.finEndSSEH), Number(i.finEndSSED)) : '';
-      const fePrice = itemFinEndTotal(i);
+      const side = itemSide(i);
+      const feCode = side && side.code ? side.code : '';
       const total = itemFullTotal(i);
-      let html = '<tr><td>' + i.sku + sqmNote + '</td><td>' + i.catLabel + '</td><td>' + hingeLabel + '</td><td>' + feLabel + (feCode ? ' (' + feCode + ')' : '') + '</td><td class="r">' + i.qty + '</td><td class="r">' + unitLabel + '</td><td class="r">' + fmtPts(total) + '</td>' + costTd(total) + '</tr>';
+      let html = '<tr><td>' + esc(i.sku) + detail + '</td><td>' + esc(i.catLabel || '') + '</td><td>' + hingeLabel + '</td><td>' + feLabel + (feCode ? ' (' + feCode + ')' : '') + '</td><td class="r">' + i.qty + '</td><td class="r">' + unit + '</td><td class="r">' + fmtPts(total) + '</td>' + costTd(total) + '</tr>';
+      itemIssues(i).forEach(issue => {
+        html += '<tr class="warn"><td colspan="' + cols + '" style="padding-left:24px">⚠ ' + esc(issue) + '</td></tr>';
+      });
       if (i.note && i.note.trim()) {
-        const safeNote = i.note.replace(/</g, '&lt;').replace(/>/g, '&gt;');
-        html += '<tr class="note"><td colspan="' + (showCost ? 8 : 7) + '" style="padding-left:24px;font-size:11px;color:#5c544a;font-style:italic;background:#faf8f3">↳ Note: ' + safeNote + '</td></tr>';
+        html += '<tr class="note"><td colspan="' + cols + '" style="padding-left:24px;font-size:11px;color:#5c544a;font-style:italic;background:#faf8f3">↳ Note: ' + esc(i.note) + '</td></tr>';
       }
-      if (feCode && fePrice > 0) {
-        const feMat = (PANEL_MATERIALS.find(m=>m.idx===(i.finEndMat||0))||{}).code||'';
-        const feUnit = getSSEPrice(Number(i.finEndSSEH), Number(i.finEndSSED), i.finEndMat || 0);
-        html += '<tr class="sc"><td style="padding-left:24px">&nbsp;&nbsp;↳ ' + feCode + '</td><td>Finished End · ' + feMat + '</td><td></td><td></td><td class="r">' + (i.finEnd==='LR'?2:1) + '</td><td class="r">' + fmtPts(feUnit) + '</td><td class="r">' + fmtPts(fePrice) + '</td>' + costTd(fePrice) + '</tr>';
+      if (side && side.item && side.price !== null) {
+        html += '<tr class="sc"><td style="padding-left:24px">&nbsp;&nbsp;↳ ' + feCode + '</td><td>Visible side · ' + esc(chosenSideMaterial(i)) + '</td><td></td><td></td><td class="r">' + side.sides * i.qty + '</td><td class="r">' + fmtPts(side.price) + '</td><td class="r">' + fmtPts(side.total) + '</td>' + costTd(side.total) + '</tr>';
       }
       (i.attachedSCs || []).forEach(sc => {
-        const sizeNote = sc.customSize ? ' [' + sc.customSize + 'mm]' : '';
-        const scSection = sc.section || (scLookup[sc.code] && scLookup[sc.code].section) || '—';
-        html += '<tr class="sc"><td style="padding-left:24px">&nbsp;&nbsp;↳ ' + sc.code + sizeNote + '</td><td>Modification</td><td></td><td></td><td class="r">' + sc.qty + '</td><td class="r">' + fmtPts(sc.points) + '</td><td class="r">' + fmtPts(sc.points * sc.qty) + '</td>' + costTd(sc.points * sc.qty) + '</tr>';
+        const sizeNote = sc.customSize ? ' [' + esc(sc.customSize) + 'mm]' : '';
+        const pts = specialPoints(sc, i, pg);
+        html += '<tr class="sc"><td style="padding-left:24px">&nbsp;&nbsp;↳ ' + esc(sc.code) + sizeNote + '</td><td>Modification</td><td></td><td></td><td class="r">' + sc.qty + '</td><td class="r">' + fmtPts(pts) + '</td><td class="r">' + fmtPts((pts || 0) * sc.qty) + '</td>' + costTd((pts || 0) * sc.qty) + '</tr>';
       });
       return html;
     }
@@ -646,14 +514,14 @@ export default function App({ order, onBack }) {
       // Build table with group headers
       let tableHtml = '<table><tr><th>SKU</th><th>Type</th><th>Hinge</th><th>Fin End</th><th class="r">Qty</th><th class="r">Unit Pts</th><th class="r">Total Pts</th>' + costTh + '</tr>';
       Object.keys(grouped).sort().forEach(catLabel => {
-        tableHtml += '<tr class="group-header"><td colspan="' + (showCost ? 8 : 7) + '" style="background:#f7f6f3;font-weight:600;color:#b08d4c;padding:8px 10px;font-size:12px">' + catLabel + '</td></tr>';
+        tableHtml += '<tr class="group-header"><td colspan="' + (showCost ? 8 : 7) + '" style="background:#f7f6f3;font-weight:600;color:#b08d4c;padding:8px 10px;font-size:12px">' + esc(catLabel) + '</td></tr>';
         grouped[catLabel].forEach(item => {
           tableHtml += buildItemRows(item);
         });
       });
       tableHtml += '<tr class="total"><td colspan="' + (showCost ? 6 : 6) + '">Room Total</td><td class="r">' + fmtPts(rTotal) + '</td>' + costTd(rTotal) + '</tr></table>';
 
-      return '<h2>' + r.name + '</h2>' + tableHtml;
+      return '<h2>' + esc(r.name) + '</h2>' + tableHtml;
     }).join('');
 
     const notesHtml = orderNotes.trim() ? '<div style="margin-top:20px;padding:12px;background:#f7f6f3;border-left:3px solid #b08d4c"><div style="font-weight:600;color:#191919;margin-bottom:6px">Notes</div><div style="font-size:12px;color:#191919;white-space:pre-wrap">' + orderNotes.replace(/</g, '&lt;').replace(/>/g, '&gt;') + '</div></div>' : '';
@@ -673,9 +541,9 @@ export default function App({ order, onBack }) {
     if (orderRef) {
       clientInfoLines.push('Ref: ' + orderRef);
     }
-    const clientHtml = clientInfoLines.length > 0 ? '<div style="font-size:12px;color:#8a8580;margin-bottom:12px;padding-bottom:12px;border-bottom:1px solid #e4e1dc">' + clientInfoLines.map(line => '<div>' + line + '</div>').join('') + '</div>' : '';
+    const clientHtml = clientInfoLines.length > 0 ? '<div style="font-size:12px;color:#8a8580;margin-bottom:12px;padding-bottom:12px;border-bottom:1px solid #e4e1dc">' + clientInfoLines.map(line => '<div>' + esc(line) + '</div>').join('') + '</div>' : '';
 
-    const html = '<!DOCTYPE html><html><head><title>' + projectName + ' - Order</title>' +
+    const html = '<!DOCTYPE html><html><head><title>' + esc(projectName) + ' - Order</title>' +
       '<style>body{font-family:' + FONT + ';margin:40px;color:#191919}' +
       'h1{font-family:' + SERIF + ';font-weight:400;font-size:28px;margin-bottom:4px}' +
       'h2{font-size:16px;margin-top:24px;border-bottom:1px solid #e4e1dc;padding-bottom:6px}' +
@@ -684,18 +552,20 @@ export default function App({ order, onBack }) {
       'th{background:#f7f6f3;font-weight:600}' +
       '.r{text-align:right}.footer{margin-top:30px;font-size:11px;color:#8a8580}' +
       '.sc{color:#4a6fa5;font-size:12px}' +
+      '.warn td{color:#c24040;font-size:12px;font-weight:600;background:#fdf3f3}' +
       '.total{font-weight:700;font-size:15px;border-top:2px solid #191919}' +
       '.group-header{background:#faf9f7}</style></head><body>' +
       '<div style="display:flex;align-items:center;gap:12px;margin-bottom:16px"><div style="font-family:' + SERIF + ';font-size:24px;font-weight:400;color:#b08d4c">pronorm</div><div style="font-size:11px;font-weight:600;color:#b08d4c;background:rgba(176,141,76,.12);padding:3px 10px;border-radius:10px">Dealer Estimator</div></div>' +
-      '<h1>' + projectName + '</h1>' +
+      '<h1>' + esc(projectName) + '</h1>' +
       clientHtml +
-      '<div style="font-size:12px;color:#8a8580;margin-bottom:12px">PG: ' + PG_NAMES[pg] + ' · ' + new Date().toLocaleDateString() + '</div>' +
+      '<div style="font-size:12px;color:#8a8580;margin-bottom:12px">' + PG_NAMES[pg] + ' · Price book ' + book.year + ' (' + bookPeriod(book.year) + ') · ' + new Date().toLocaleDateString() + '</div>' +
+      (openLines > 0 ? '<div style="margin-bottom:12px;padding:10px 12px;border:1px solid #c24040;background:#fdf3f3;color:#c24040;font-size:13px;font-weight:600">This estimate is incomplete: ' + openLines + ' line' + (openLines === 1 ? ' has' : 's have') + ' no reliable price (marked ⚠ below). The total leaves ' + (openLines === 1 ? 'it' : 'them') + ' out or shows an unchecked price.</div>' : '') +
       roomsHtml +
       notesHtml +
       '<div style="margin-top:20px;padding-top:12px;border-top:2px solid #191919;font-size:16px;font-weight:700">' +
-      'Grand Total: ' + fmtPts(grandTotal) + (showCost ? ' · ' + fmtCost(grandTotal, cf / 100) : '') +
+      'Grand Total: ' + fmtPts(grandTotal) + (showCost ? ' · ' + fmtCost(grandTotal, cf / 100) : '') + (openLines > 0 ? ' <span style="color:#c24040;font-size:13px">(incomplete)</span>' : '') +
       '</div>' +
-      '<div class="footer">Pronorm Dealer Estimator · Price Book 09/2025 · ' + grandCount + ' items · ' + rooms.length + ' room(s)</div>' +
+      '<div class="footer">Pronorm Dealer Estimator · ' + book.label + ' · ' + grandCount + ' items · ' + rooms.length + ' room(s)</div>' +
       '<script>window.print()</' + 'script></body></html>';
     pWin.document.write(html);
     pWin.document.close();
@@ -747,6 +617,33 @@ export default function App({ order, onBack }) {
               onChange={e => { setCfInput(e.target.value); const n = parseFloat(e.target.value); if (n > 0) setCf(n); }} />
             <button style={s.toggleBtn(showCost)} onClick={() => setShowCost(!showCost)}>COST</button>
             <button style={s.btn} onClick={exportPDF}>PDF ORDER</button>
+          </div>
+          {/* Price book of this order */}
+          <div style={{ marginTop: 8, fontSize: 11, color: C.textSec }} data-testid="price-book">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <span style={{ fontWeight: 600 }}>Price book</span>
+              {years.length > 1 ? (
+                <select style={{ ...s.select, fontSize: 11, padding: '3px 22px 3px 6px' }} value={book.year} disabled={bookBusy}
+                  onChange={e => changeBook(e.target.value)} aria-label="Price book">
+                  {years.map(y => <option key={y} value={y}>{y}</option>)}
+                </select>
+              ) : <span style={{ fontWeight: 600, color: C.dark }}>{book.year}</span>}
+              {bookBusy && <span>loading…</span>}
+            </div>
+            <div style={{ marginTop: 3 }}>For {bookPeriod(book.year)}.</div>
+            {new Date().getFullYear() < book.year && (
+              <div style={{ marginTop: 3, color: C.accent, fontWeight: 600 }} data-testid="early-book-note">
+                These are {book.year} prices. An order entered with Pronorm before 1 Jan {book.year} is invoiced at {book.year - 1} prices, which the Estimator no longer carries.
+              </div>
+            )}
+            {book.year !== todayYear && (
+              <div style={{ marginTop: 3, color: book.year < todayYear ? C.danger : C.accent, fontWeight: 600 }}>
+                {book.year < todayYear
+                  ? `Orders entered today are priced from the ${todayYear} book.`
+                  : `Orders entered today are still priced from the ${todayYear} book.`}
+              </div>
+            )}
+            {bookError && <div style={{ marginTop: 3, color: C.danger }}>{bookError}</div>}
           </div>
         </div>
 
@@ -817,7 +714,12 @@ export default function App({ order, onBack }) {
                   {sc.notes && <div style={{ fontSize: 10, color: C.textTer, marginTop: 1 }}>{sc.notes.substring(0, 80)}</div>}
                 </div>
                 <div style={{ textAlign: 'right', fontSize: 13, fontWeight: 600, color: C.gold, minWidth: 60 }}>
-                  {fmtPts(sc.points)}
+                  {sc.kind === 'pg' ? (
+                    <>
+                      {sc.prices[selectedItem ? getItemPG(selectedItem) : pg] === null ? <span style={{ color: C.danger }}>no price</span> : fmtPts(sc.prices[selectedItem ? getItemPG(selectedItem) : pg])}
+                      <div style={{ fontSize: 9, fontWeight: 400, color: C.textSec }}>by price group</div>
+                    </>
+                  ) : fmtPts(sc.points)}
                 </div>
               </div>
             ))
@@ -826,38 +728,53 @@ export default function App({ order, onBack }) {
               <div style={{ padding: 24, textAlign: 'center', color: C.textTer, fontSize: 13 }}>No items match your search</div>
             ) : (
               <>
-                {filtered.map(item => (
-                  <div key={item.sku} style={s.row}
+                {filtered.map(item => {
+                  const offered = item.kind === 'mat' ? materialsOf(item) : [];
+                  const groupPrice = item.kind === 'pg' ? item.prices[pg] : item.kind === 'fix' ? item.prices[0] : null;
+                  const note = item.unit === 'm2' ? 'per m²' : item.unit;
+                  return (
+                  <div key={item.key} style={s.row} data-sku={item.sku}
                     onMouseEnter={e => e.currentTarget.style.background = C.goldMuted}
                     onMouseLeave={e => e.currentTarget.style.background = 'transparent'}
                     onClick={() => addToRoom(item)}>
-                    <div style={{ flex: 1 }}>
-                      <div style={{ fontSize: 13, fontWeight: 600 }}>{item.sku}</div>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontSize: 13, fontWeight: 600 }}>
+                        {item.sku}
+                        {item.flag && <span title="Confirm this row with Pronorm before quoting" style={{ marginLeft: 6, fontSize: 9, fontWeight: 700, color: C.danger, border: `1px solid ${C.danger}`, borderRadius: 3, padding: '0 4px' }}>CONFIRM</span>}
+                      </div>
                       <div style={{ fontSize: 11, color: C.textSec, marginTop: 2 }}>
                         {item.catLabel} · {item.line}{item.width ? ` · ${item.width}cm` : ''}
                       </div>
+                      {(item.desc || item.head) && (
+                        <div style={{ fontSize: 10, color: C.textTer, marginTop: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={item.desc || item.head}>
+                          {item.desc || item.head}
+                        </div>
+                      )}
                     </div>
-                    <div style={{ textAlign: 'right' }}>
-                      {PER_SQM_SKUS.has(item.sku) ? (
+                    <div style={{ textAlign: 'right', marginLeft: 8, maxWidth: '48%' }}>
+                      {item.kind === 'mat' ? (
                         <>
-                          <div style={{ fontSize: 12, fontWeight: 600, color: C.gold }}>per m²</div>
+                          <div style={{ fontSize: 12, fontWeight: 600, color: C.gold }}>by material{note ? ` · ${note}` : ''}</div>
                           <div style={{ fontSize: 10, color: C.textSec, marginTop: 1 }}>
-                            {PANEL_MATERIALS.filter(m => item.prices[m.idx] > 0).map(m => `${m.code}: ${item.prices[m.idx]}`).join(' · ')}
+                            {offered.map(m => `${m.code}: ${m.price}`).join(' · ')}
                           </div>
                         </>
+                      ) : groupPrice === null ? (
+                        <div style={{ fontSize: 11, fontWeight: 600, color: C.danger }}>not in {PG_NAMES[pg]}</div>
                       ) : (
                         <>
-                          <div style={{ fontSize: 13, fontWeight: 600, color: C.gold }}>{fmtPts(item.prices[pg])}</div>
+                          <div style={{ fontSize: 13, fontWeight: 600, color: C.gold }}>{fmtPts(groupPrice)}{note ? <span style={{ fontSize: 10, fontWeight: 400 }}> {note}</span> : null}</div>
                           {showCost && (
                             <div style={{ fontSize: 11, color: C.success, marginTop: 2 }}>
-                              {fmtCost(item.prices[pg], cf / 100)}
+                              {fmtCost(groupPrice, cf / 100)}
                             </div>
                           )}
                         </>
                       )}
                     </div>
                   </div>
-                ))}
+                  );
+                })}
                 {filtered.length >= 200 && (
                   <div style={{ padding: 12, textAlign: 'center', fontSize: 11, color: C.textTer }}>
                     Showing 200 of many — refine your search
@@ -888,6 +805,7 @@ export default function App({ order, onBack }) {
           <div style={{ fontSize: 13, fontWeight: 600, color: C.gold }}>
             {fmtPts(grandTotal)}
             {showCost && <span style={{ color: C.success, marginLeft: 8 }}>{fmtCost(grandTotal, cf / 100)}</span>}
+            {openLines > 0 && <span style={{ color: C.danger, marginLeft: 8, fontSize: 11 }}>incomplete</span>}
           </div>
           {/* User info + sign out */}
           <div style={{ marginLeft: 12, display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -914,6 +832,24 @@ export default function App({ order, onBack }) {
 
         {/* Room content */}
         <div style={s.roomPanel}>
+          {/* What changed, and what still needs attention */}
+          {repricedCount > 0 && (
+            <div data-testid="repriced-banner" style={{ marginBottom: 12, padding: '10px 12px', border: `1px solid ${C.accent}`, background: 'rgba(74,111,165,0.06)', borderRadius: 6, fontSize: 12, display: 'flex', gap: 10, alignItems: 'flex-start' }}>
+              <div style={{ flex: 1 }}>
+                <strong>{repricedCount} line{repricedCount === 1 ? '' : 's'} now show{repricedCount === 1 ? 's' : ''} a different price.</strong>{' '}
+                This order was saved before prices came from the Pronorm price book. Every line has been priced again from the {book.year} book;
+                the lines that changed say what they showed before.
+              </div>
+              <button style={{ ...s.btn, fontSize: 11, padding: '4px 10px', whiteSpace: 'nowrap' }} onClick={dismissRepriced}>Got it</button>
+            </div>
+          )}
+          {openLines > 0 && (
+            <div data-testid="open-lines-banner" style={{ marginBottom: 12, padding: '10px 12px', border: `1px solid ${C.danger}`, background: 'rgba(194,64,64,0.06)', borderRadius: 6, fontSize: 12, color: C.danger }}>
+              <strong>This estimate is incomplete.</strong>{' '}
+              {openLines} line{openLines === 1 ? ' has' : 's have'} no reliable price (marked ⚠). The total leaves {openLines === 1 ? 'it' : 'them'} out or shows a price that is not checked.
+            </div>
+          )}
+
           {/* Room name edit */}
           <div style={{ marginBottom: 12 }}>
             <input style={{ ...s.input, fontWeight: 600, fontSize: 14, width: 200 }}
@@ -1014,14 +950,18 @@ export default function App({ order, onBack }) {
                 <tbody>
                   {(room.items || []).map((item, itemIndex) => {
                     const isSelected = item.id === selectedItemId;
-                    const sqm = item.isSqm ? calcSqm(item) : 0;
+                    const area = item.isSqm ? areaOf(item) : null;
                     const baseTotal = itemBaseTotal(item);
                     const scTotal = itemSCTotal(item);
                     const feTotal = itemFinEndTotal(item);
                     const fullTotal = baseTotal + scTotal + feTotal;
-                    const matIdx = item.panelMaterial ?? 0;
-                    const matPrice = item.isSqm ? (item.prices[matIdx] || 0) : 0;
-                    const availMats = item.isSqm ? PANEL_MATERIALS.filter(m => item.prices[m.idx] > 0) : [];
+                    const byMaterial = item.kind === 'mat';
+                    const offeredMats = byMaterial ? materialsOf(item) : [];
+                    const matCode = byMaterial ? chosenMaterial(item) : null;
+                    const matKnown = byMaterial && materialPrice(item, matCode) !== null;
+                    const sizeRow = item.isSqm || byMaterial;
+                    const issues = itemIssues(item);
+                    const custom = hasCustomPoints(item);
                     const attachedSCs = item.attachedSCs || [];
                     const selBorder = isSelected ? `2px solid ${C.accent}` : 'none';
 
@@ -1036,7 +976,7 @@ export default function App({ order, onBack }) {
                       onDrop={(e) => handleDrop(e, itemIndex)}
                       onDragEnd={handleDragEnd}
                       style={{
-                        borderBottom: (item.isSqm || item.finEnd || attachedSCs.length > 0) ? 'none' : `1px solid ${C.borderLight}`,
+                        borderBottom: (sizeRow || item.finEnd || attachedSCs.length > 0) ? 'none' : `1px solid ${C.borderLight}`,
                         background: dragOverIndex === itemIndex && dragIndexRef.current !== null && dragIndexRef.current !== itemIndex
                           ? 'rgba(176,141,76,0.12)' : isSelected ? 'rgba(74,111,165,0.06)' : 'transparent',
                         cursor: 'pointer',
@@ -1057,8 +997,10 @@ export default function App({ order, onBack }) {
                         {isSelected && <span style={{ fontSize: 10, color: C.accent, marginLeft: 6 }}>SELECTED</span>}
                       </td>
                       <td style={{ padding: '8px 0', fontSize: 12, color: C.textSec }}>
-                        {item.catLabel} · {item.line}
+                        {item.catLabel}{item.line ? ` · ${item.line}` : ''}
                         {item.isSqm && <span style={{ color: C.accent, fontWeight: 600 }}> · per m²</span>}
+                        {!item.isSqm && item.unit && <span style={{ color: C.accent, fontWeight: 600 }}> · {item.unit}</span>}
+                        {item.flag && <span title="Confirm this row with Pronorm before quoting" style={{ color: C.danger, fontWeight: 700 }}> · CONFIRM</span>}
                       </td>
                       <td style={{ textAlign: 'center', padding: '8px 0' }} onClick={e => e.stopPropagation()}>
                         {!item.isSqm && (
@@ -1084,11 +1026,18 @@ export default function App({ order, onBack }) {
                         </div>
                       </td>
                       <td style={{ textAlign: 'right', padding: '8px 0', fontSize: 13 }}>
-                        {item.customPts != null && item.customPts !== '' ? (
+                        {custom ? (
                           <span style={{ color: C.accent }}>{fmtPts(Number(item.customPts))}</span>
-                        ) : item.isSqm ? `${fmtPts(matPrice)}/m²` : fmtPts(item.prices[getItemPG(item)] || 0)}
-                        {item.pgOverride != null && item.pgOverride !== '' && !item.isSqm && (item.customPts == null || item.customPts === '') && (
-                          <span style={{ fontSize: 9, color: C.accent, display: 'block' }}>PG {PG_NAMES[Number(item.pgOverride)]}</span>
+                        ) : (
+                          <span style={unitPrice(item, pg).value === null ? { color: C.danger, fontWeight: 600 } : undefined}>{unitLabel(item)}</span>
+                        )}
+                        {item.pgOverride != null && item.pgOverride !== '' && item.kind === 'pg' && !custom && (
+                          <span style={{ fontSize: 9, color: C.accent, display: 'block' }}>{PG_NAMES[Number(item.pgOverride)]}</span>
+                        )}
+                        {item.repricedFrom !== undefined && !custom && (
+                          <span style={{ fontSize: 9, color: C.textSec, display: 'block' }} title="What this line showed before it was priced from the price book">
+                            was {item.repricedFrom === null ? 'no price' : fmtPts(item.repricedFrom)}
+                          </span>
                         )}
                       </td>
                       <td style={{ textAlign: 'right', padding: '8px 0', fontSize: 13, fontWeight: 600 }}>{fmtPts(fullTotal)}</td>
@@ -1101,7 +1050,7 @@ export default function App({ order, onBack }) {
 
                     {/* ── Inline per-item Note ── */}
                     <tr style={{
-                      borderBottom: (item.isSqm || item.finEnd || attachedSCs.length > 0) ? 'none' : `1px solid ${C.borderLight}`,
+                      borderBottom: (sizeRow || item.finEnd || attachedSCs.length > 0) ? 'none' : `1px solid ${C.borderLight}`,
                       background: isSelected ? 'rgba(74,111,165,0.06)' : 'transparent',
                       borderLeft: selBorder,
                     }} onClick={e => e.stopPropagation()}>
@@ -1119,39 +1068,61 @@ export default function App({ order, onBack }) {
                       </td>
                     </tr>
 
-                    {/* ── Per-m² dimension inputs ── */}
-                    {item.isSqm && (
+                    {/* ── What keeps this line from having a reliable price ── */}
+                    {issues.length > 0 && (
+                      <tr data-testid="line-issue" style={{ background: 'rgba(194,64,64,0.06)', borderLeft: selBorder }}>
+                        <td colSpan={showCost ? 9 : 8} style={{ padding: '3px 0 5px 20px', fontSize: 11, fontWeight: 600, color: C.danger }}>
+                          {issues.map((t, k) => <div key={k}>⚠ {t}</div>)}
+                        </td>
+                      </tr>
+                    )}
+
+                    {/* ── Material (items priced by material) and size (items priced per m²) ── */}
+                    {sizeRow && (
                       <tr style={{ borderBottom: (item.finEnd || attachedSCs.length > 0) ? 'none' : `1px solid ${C.borderLight}`, background: isSelected ? 'rgba(74,111,165,0.06)' : 'transparent', borderLeft: selBorder }}>
-                        <td colSpan={showCost ? 9 : 8} style={{ padding: '2px 0 8px 4px' }}>
+                        <td colSpan={showCost ? 9 : 8} style={{ padding: '2px 0 8px 4px' }} onClick={e => e.stopPropagation()}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                            <span style={{ fontSize: 11, color: C.accent, fontWeight: 600 }}>Material:</span>
-                            <select
-                              style={{ ...s.select, fontSize: 11, padding: '3px 24px 3px 6px', minWidth: 150 }}
-                              value={matIdx}
-                              onChange={e => updatePanelDims(item.id, 'panelMaterial', parseInt(e.target.value))}
-                            >
-                              {availMats.map(m => (
-                                <option key={m.idx} value={m.idx}>{m.label} ({fmtPts(item.prices[m.idx])}/m²)</option>
-                              ))}
-                            </select>
-                            <span style={{ fontSize: 11, color: C.accent, fontWeight: 600, marginLeft: 4 }}>Size:</span>
-                            <input
-                              style={{ ...s.input, width: 72, fontSize: 12, padding: '3px 6px', borderColor: item.panelW ? C.accent : C.border }}
-                              placeholder="W mm"
-                              value={item.panelW || ''}
-                              onChange={e => updatePanelDims(item.id, 'panelW', e.target.value)}
-                            />
-                            <span style={{ fontSize: 12, color: C.textSec }}>×</span>
-                            <input
-                              style={{ ...s.input, width: 72, fontSize: 12, padding: '3px 6px', borderColor: item.panelH ? C.accent : C.border }}
-                              placeholder="H mm"
-                              value={item.panelH || ''}
-                              onChange={e => updatePanelDims(item.id, 'panelH', e.target.value)}
-                            />
-                            {sqm > 0 ? (
-                              <span style={{ fontSize: 11, color: C.success, fontWeight: 600 }}>{sqm.toFixed(4)} m²</span>
-                            ) : (
-                              <span style={{ fontSize: 10, color: C.danger }}>Enter dimensions</span>
+                            {byMaterial && (
+                              <>
+                                <span style={{ fontSize: 11, color: C.accent, fontWeight: 600 }}>Material:</span>
+                                <select
+                                  aria-label="Material"
+                                  style={{ ...s.select, fontSize: 11, padding: '3px 24px 3px 6px', minWidth: 150, borderColor: matKnown ? C.border : C.danger }}
+                                  value={matKnown ? materialColumn(item, matCode) : ''}
+                                  onChange={e => updatePanelDims(item.id, 'matCode', e.target.value)}
+                                >
+                                  {!matKnown && <option value="">{matCode ? `${matCode}: not offered` : 'Choose…'}</option>}
+                                  {offeredMats.map(m => (
+                                    <option key={m.code} value={m.code}>{m.code} ({fmtPts(m.price)}{item.isSqm ? '/m²' : ''})</option>
+                                  ))}
+                                </select>
+                              </>
+                            )}
+                            {item.isSqm && (
+                              <>
+                                <span style={{ fontSize: 11, color: C.accent, fontWeight: 600, marginLeft: byMaterial ? 4 : 0 }}>Size:</span>
+                                <input
+                                  style={{ ...s.input, width: 72, fontSize: 12, padding: '3px 6px', borderColor: item.panelW ? C.accent : C.border }}
+                                  placeholder="W mm"
+                                  value={item.panelW || ''}
+                                  onChange={e => updatePanelDims(item.id, 'panelW', e.target.value)}
+                                />
+                                <span style={{ fontSize: 12, color: C.textSec }}>×</span>
+                                <input
+                                  style={{ ...s.input, width: 72, fontSize: 12, padding: '3px 6px', borderColor: item.panelH ? C.accent : C.border }}
+                                  placeholder="H mm"
+                                  value={item.panelH || ''}
+                                  onChange={e => updatePanelDims(item.id, 'panelH', e.target.value)}
+                                />
+                                {area.real > 0 ? (
+                                  <span style={{ fontSize: 11, color: C.success, fontWeight: 600 }}>
+                                    {area.real.toFixed(4)} m²
+                                    {area.minApplied && <span style={{ color: C.accent }}> · charged as {area.charged.toFixed(2)} m² (minimum calculation area)</span>}
+                                  </span>
+                                ) : (
+                                  <span style={{ fontSize: 10, color: C.danger }}>Enter dimensions</span>
+                                )}
+                              </>
                             )}
                           </div>
                         </td>
@@ -1162,56 +1133,59 @@ export default function App({ order, onBack }) {
                     {item.finEnd && !item.isSqm && (() => {
                       const feH = item.finEndSSEH ? Number(item.finEndSSEH) : '';
                       const feD = item.finEndSSED ? Number(item.finEndSSED) : '';
-                      const feMat = item.finEndMat || 0;
-                      const availDepths = feH ? getSSEDepths(feH) : [];
-                      const sseCode = (feH && feD) ? getSSECode(feH, feD) : '';
-                      const ssePrice = (feH && feD) ? getSSEPrice(feH, feD, feMat) : 0;
+                      const availDepths = feH ? sideDepths(book, feH) : [];
+                      const side = itemSide(item);
+                      const sideRec = (feH && feD) ? sideItem(book, feH, feD) : null;
+                      const sideMats = sideRec ? materialsOf(sideRec) : [];
+                      const feMat = chosenSideMaterial(item);
+                      const feKnown = sideRec && materialPrice(sideRec, feMat) !== null;
                       const sides = item.finEnd === 'LR' ? 2 : 1;
                       const feSideLabel = item.finEnd === 'L' ? 'Left' : item.finEnd === 'R' ? 'Right' : 'Both (×2)';
-                      const availFEMats = PANEL_MATERIALS.filter(m => {
-                        if (!feH || !feD) return false;
-                        return getSSEPrice(feH, feD, m.idx) > 0;
-                      });
                       return (
                         <tr style={{
                           borderBottom: attachedSCs.length > 0 ? 'none' : `1px solid ${C.borderLight}`,
                           background: isSelected ? 'rgba(176,141,76,0.06)' : 'rgba(176,141,76,0.03)',
                           borderLeft: selBorder,
                         }}>
-                          <td colSpan={showCost ? 9 : 8} style={{ padding: '4px 0 6px 16px' }}>
+                          <td colSpan={showCost ? 9 : 8} style={{ padding: '4px 0 6px 16px' }} onClick={e => e.stopPropagation()}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                              <span style={{ fontSize: 11, fontWeight: 600, color: C.gold }}>↳ Finished End ({feSideLabel}):</span>
-                              <select style={{ ...s.select, fontSize: 10, padding: '2px 20px 2px 4px', minWidth: 120 }}
+                              <span style={{ fontSize: 11, fontWeight: 600, color: C.gold }}>↳ Visible side ({feSideLabel}):</span>
+                              <select aria-label="Visible side carcase height" style={{ ...s.select, fontSize: 10, padding: '2px 20px 2px 4px', minWidth: 120 }}
                                 value={item.finEndSSEH || ''} onChange={e => updateItemProp(item.id, 'finEndSSEH', e.target.value)}>
-                                <option value="">Select height...</option>
-                                {SSE_HEIGHT_OPTIONS.map(h => (
+                                <option value="">Carcase height…</option>
+                                {sideHeights(book).map(h => (
                                   <option key={h.code} value={h.code}>{h.label}</option>
                                 ))}
                               </select>
                               {feH && (
-                                <select style={{ ...s.select, fontSize: 10, padding: '2px 20px 2px 4px', minWidth: 90 }}
+                                <select aria-label="Visible side depth" style={{ ...s.select, fontSize: 10, padding: '2px 20px 2px 4px', minWidth: 90 }}
                                   value={item.finEndSSED || ''} onChange={e => updateItemProp(item.id, 'finEndSSED', e.target.value)}>
-                                  <option value="">Depth...</option>
+                                  <option value="">Depth…</option>
                                   {availDepths.map(d => (
-                                    <option key={d} value={d}>{SSE_DEPTH_LABELS[d] || d + '0mm'}</option>
+                                    <option key={d} value={d}>{SSE_DEPTH_LABELS[d] || `depth code ${d}`}</option>
                                   ))}
                                 </select>
                               )}
-                              {feH && feD && availFEMats.length > 0 && (
-                                <select style={{ ...s.select, fontSize: 10, padding: '2px 20px 2px 4px', minWidth: 130 }}
-                                  value={feMat} onChange={e => updateItemProp(item.id, 'finEndMat', parseInt(e.target.value))}>
-                                  {availFEMats.map(m => (
-                                    <option key={m.idx} value={m.idx}>{m.code} ({fmtPts(getSSEPrice(feH, feD, m.idx))})</option>
+                              {sideRec && (
+                                <select aria-label="Visible side material" style={{ ...s.select, fontSize: 10, padding: '2px 20px 2px 4px', minWidth: 130, borderColor: feKnown ? C.border : C.danger }}
+                                  value={feKnown ? materialColumn(sideRec, feMat) : ''}
+                                  onChange={e => updateItemProp(item.id, 'finEndMatCode', e.target.value)}>
+                                  {!feKnown && <option value="">{feMat ? `${feMat}: not offered` : 'Material…'}</option>}
+                                  {sideMats.map(m => (
+                                    <option key={m.code} value={m.code}>{m.code} ({fmtPts(m.price)})</option>
                                   ))}
                                 </select>
                               )}
-                              {sseCode && ssePrice > 0 && (
+                              {side && side.item && side.price !== null && (
                                 <span style={{ fontSize: 11, color: C.gold, fontWeight: 600 }}>
-                                  {sseCode} · {fmtPts(ssePrice)}{sides > 1 ? ` ×${sides} = ${fmtPts(ssePrice * sides)}` : ''}/ea
+                                  {side.code} · {fmtPts(side.price)}{sides > 1 ? ` ×${sides} = ${fmtPts(side.price * sides)}` : ''}/ea
                                 </span>
                               )}
-                              {feH && !feD && <span style={{ fontSize: 10, color: C.danger }}>Select depth</span>}
-                              {!feH && <span style={{ fontSize: 10, color: C.danger }}>Select carcase height</span>}
+                              {sideRec && sideRec.flag && (
+                                <span style={{ fontSize: 10, color: C.danger, fontWeight: 600 }}>
+                                  The {book.year} book prints this row in other columns than the year before: confirm the price with Pronorm.
+                                </span>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -1219,22 +1193,27 @@ export default function App({ order, onBack }) {
                     })()}
 
                     {/* ── PG Override / Custom Pts row (when selected) ── */}
-                    {isSelected && !item.isSqm && (
+                    {isSelected && (item.kind === 'pg' || !item.isSqm) && (
                       <tr style={{ borderBottom: attachedSCs.length > 0 ? 'none' : `1px solid ${C.borderLight}`, background: 'rgba(74,111,165,0.06)', borderLeft: selBorder }}>
                         <td colSpan={showCost ? 9 : 8} style={{ padding: '4px 4px 6px 4px' }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                            {item.kind === 'pg' && (<>
                             <span style={{ fontSize: 11, color: C.accent, fontWeight: 600 }}>PG Override:</span>
                             <select
+                              aria-label="Price group for this line"
                               style={{ ...s.select, fontSize: 11, padding: '2px 20px 2px 4px', minWidth: 80 }}
                               value={item.pgOverride != null && item.pgOverride !== '' ? item.pgOverride : ''}
                               onChange={e => updateItemProp(item.id, 'pgOverride', e.target.value === '' ? '' : Number(e.target.value))}
                               onClick={e => e.stopPropagation()}
                             >
-                              <option value="">Auto (PG {PG_NAMES[pg]})</option>
-                              {PG_NAMES.map((name, idx) => (
-                                <option key={idx} value={idx} disabled={!item.prices[idx]}>{name} — {fmtPts(item.prices[idx] || 0)}</option>
-                              ))}
+                              <option value="">Order group ({PG_NAMES[pg]})</option>
+                              {PG_NAMES.map((name, idx) => {
+                                const v = item.prices[idx];
+                                return <option key={idx} value={idx} disabled={v === null || v === undefined}>{name} — {v === null || v === undefined ? 'no price' : fmtPts(v)}</option>;
+                              })}
                             </select>
+                            </>)}
+                            {!item.isSqm && (<>
                             <span style={{ fontSize: 11, color: C.accent, fontWeight: 600, marginLeft: 4 }}>Custom Pts:</span>
                             <input
                               style={{ ...s.input, width: 80, fontSize: 12, padding: '2px 6px', borderColor: (item.customPts != null && item.customPts !== '') ? C.accent : C.border }}
@@ -1247,8 +1226,9 @@ export default function App({ order, onBack }) {
                               }}
                             />
                             {(item.customPts != null && item.customPts !== '') && (
-                              <span style={{ fontSize: 10, color: C.accent }}>overrides PG</span>
+                              <span style={{ fontSize: 10, color: C.accent }}>replaces the book price</span>
                             )}
+                            </>)}
                           </div>
                         </td>
                       </tr>
@@ -1256,7 +1236,8 @@ export default function App({ order, onBack }) {
 
                     {/* ── Attached Special Constructions ── */}
                     {attachedSCs.map((sc, scIdx) => {
-                      const dimInfo = DIMENSION_SC[sc.code];
+                      const dimInfo = DIMENSION_SC[sc.code] || (sc.input ? { label: sc.input.label, placeholder: sc.input.placeholder } : null);
+                      const scPts = specialPoints(sc, item, pg);
                       const isLast = scIdx === attachedSCs.length - 1;
                       return (
                       <React.Fragment key={sc.id}>
@@ -1277,9 +1258,9 @@ export default function App({ order, onBack }) {
                             <button style={{ ...s.btn, padding: '1px 6px', fontSize: 10 }} onClick={() => updateAttachedSCQty(item.id, sc.id, sc.qty + 1)}>+</button>
                           </div>
                         </td>
-                        <td style={{ textAlign: 'right', padding: '4px 0', fontSize: 12 }}>{fmtPts(sc.points)}</td>
-                        <td style={{ textAlign: 'right', padding: '4px 0', fontSize: 12, fontWeight: 600, color: C.accent }}>{fmtPts(sc.points * sc.qty)}</td>
-                        {showCost && <td style={{ textAlign: 'right', padding: '4px 0', fontSize: 12, color: C.success }}>{fmtCost(sc.points * sc.qty, cf / 100)}</td>}
+                        <td style={{ textAlign: 'right', padding: '4px 0', fontSize: 12, color: scPts === null ? C.danger : undefined }}>{scPts === null ? 'no price' : fmtPts(scPts)}</td>
+                        <td style={{ textAlign: 'right', padding: '4px 0', fontSize: 12, fontWeight: 600, color: C.accent }}>{fmtPts((scPts || 0) * sc.qty)}</td>
+                        {showCost && <td style={{ textAlign: 'right', padding: '4px 0', fontSize: 12, color: C.success }}>{fmtCost((scPts || 0) * sc.qty, cf / 100)}</td>}
                         <td>
                           <button style={{ background: 'none', border: 'none', cursor: 'pointer', color: C.danger, fontSize: 12 }}
                             onClick={() => updateAttachedSCQty(item.id, sc.id, 0)}>×</button>
@@ -1339,7 +1320,7 @@ export default function App({ order, onBack }) {
 
           {/* Summary */}
           <div style={{ fontSize: 11, color: C.textTer, marginTop: 12 }}>
-            {grandCount} items · {rooms.length} room{rooms.length > 1 ? 's' : ''} · Price Book 09/2025 · Classic line excluded
+            {grandCount} items · {rooms.length} room{rooms.length > 1 ? 's' : ''} · {book.label} · classicline not included
           </div>
         </div>
       </div>

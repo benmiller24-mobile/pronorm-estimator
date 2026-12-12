@@ -29,20 +29,15 @@ CREATE TABLE IF NOT EXISTS public.orders (
 CREATE INDEX IF NOT EXISTS idx_orders_user_id ON public.orders(user_id);
 CREATE INDEX IF NOT EXISTS idx_orders_updated_at ON public.orders(updated_at DESC);
 
--- 4. Auto-create profile on user signup (trigger)
+-- 4. A sign-up alone gives no access
+-- Access is given by an administrator (Estimator Users in the dealer portal, or the admin panel here), who
+-- writes the profile. The sign-up trigger creates no profile.
 CREATE OR REPLACE FUNCTION public.handle_new_user()
 RETURNS TRIGGER AS $$
 BEGIN
-  INSERT INTO public.profiles (id, email, role, company_name)
-  VALUES (
-    NEW.id,
-    NEW.email,
-    COALESCE(NEW.raw_user_meta_data->>'role', 'dealer'),
-    COALESCE(NEW.raw_user_meta_data->>'company_name', '')
-  );
   RETURN NEW;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
 DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;
 CREATE TRIGGER on_auth_user_created
@@ -67,8 +62,9 @@ ALTER TABLE public.orders ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "profiles_select" ON public.profiles FOR SELECT
   USING (auth.uid() = id OR public.is_admin());
 
+-- Only an administrator creates a profile
 CREATE POLICY "profiles_insert" ON public.profiles FOR INSERT
-  WITH CHECK (auth.uid() = id OR public.is_admin());
+  WITH CHECK (public.is_admin());
 
 CREATE POLICY "profiles_update" ON public.profiles FOR UPDATE
   USING (public.is_admin());
@@ -90,10 +86,25 @@ CREATE POLICY "orders_delete" ON public.orders FOR DELETE
   USING (auth.uid() = user_id OR public.is_admin());
 
 -- =============================================================
--- 7. Create your admin account
+-- 7. Price books
+-- Pronorm list prices are not in the app's code. Each sales year has one price-book file
+-- (tools/build_pricebook.py) in a private bucket. Only signed-in people who have a profile can read it;
+-- nobody can change or delete it through the API. A new book is uploaded by an administrator of the
+-- Supabase project (dashboard: Storage > pricebook > Upload), named <year>-<first 8 hex of its sha256>.json.
+-- =============================================================
+INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+VALUES ('pricebook', 'pricebook', false, 10485760, ARRAY['application/json'])
+ON CONFLICT (id) DO NOTHING;
+
+CREATE POLICY "pricebook_read" ON storage.objects FOR SELECT TO authenticated
+  USING (bucket_id = 'pricebook' AND EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = auth.uid()));
+
+-- =============================================================
+-- 8. Create your admin account
 -- AFTER running this SQL, go to Supabase Auth → Users → create a user
--- with your email/password. Then run:
+-- with your email/password. Then, in the SQL editor, give it a profile:
 --
---   UPDATE public.profiles SET role = 'admin' WHERE email = 'your-email@example.com';
+--   INSERT INTO public.profiles (id, email, role, company_name)
+--   SELECT id, email, 'admin', 'Your company' FROM auth.users WHERE email = 'your-email@example.com';
 --
 -- =============================================================

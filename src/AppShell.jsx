@@ -5,8 +5,19 @@ import OrderList from './OrderList.jsx';
 import AdminPanel from './AdminPanel.jsx';
 import App from './App.jsx';
 import ImportElevation from './ImportElevation.jsx';
+import { WithPriceBook } from './PriceBookContext.jsx';
 
 const FONT = "'DM Sans',system-ui,sans-serif";
+
+/** The sales year saved with an order (in its notes), if any. */
+function orderPriceYear(order) {
+  try {
+    const n = order?.notes ? JSON.parse(order.notes) : null;
+    return n && typeof n === 'object' && n.priceYear ? Number(n.priceYear) : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 export default function AppShell() {
   const { user, profile, loading } = useAuth();
@@ -48,27 +59,34 @@ export default function AppShell() {
 
   // Import elevation
   if (view === 'import') {
+    // A new order is priced from the book that applies today
     return (
-      <ImportElevation
-        onBack={() => setView('list')}
-        onOrderCreated={(order) => {
-          setCurrentOrder(order);
-          setView('estimator');
-        }}
-      />
+      <WithPriceBook onBack={() => setView('list')}>
+        {(book) => (
+          <ImportElevation
+            book={book}
+            onBack={() => setView('list')}
+            onOrderCreated={(order) => {
+              setCurrentOrder(order);
+              setView('estimator');
+            }}
+          />
+        )}
+      </WithPriceBook>
     );
   }
 
   // Estimator (with an order loaded)
   if (view === 'estimator' && currentOrder) {
+    const back = () => {
+      setCurrentOrder(null);
+      setView('list');
+    };
+    // The order keeps the sales year it was priced with; an order from before price books gets today's book.
     return (
-      <App
-        order={currentOrder}
-        onBack={() => {
-          setCurrentOrder(null);
-          setView('list');
-        }}
-      />
+      <WithPriceBook year={orderPriceYear(currentOrder)} onBack={back}>
+        {(book) => <App key={currentOrder.id} order={currentOrder} book={book} onBack={back} />}
+      </WithPriceBook>
     );
   }
 
