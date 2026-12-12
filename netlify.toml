@@ -11,13 +11,7 @@
   [headers.values]
     Content-Security-Policy = "frame-ancestors 'self' https://www.pronormusa.com https://pronormusa.com https://estimator.pronormusa.com"
 
-# Functions must be routed BEFORE the SPA catch-all
-[[redirects]]
-  from = "/.netlify/functions/*"
-  to = "/.netlify/functions/:splat"
-  status = 200
-  force = true
-
+# Netlify serves /.netlify/functions/* itself, ahead of the rule below; a redirect rule may not name that path.
 [[redirects]]
   from = "/*"
   to = "/index.html"

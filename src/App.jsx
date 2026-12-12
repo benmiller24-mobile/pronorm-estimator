@@ -18,7 +18,40 @@ if (typeof document !== 'undefined' && !document.getElementById('app-responsive-
       .app-layout{flex-direction:column!important}
       .sidebar-panel{width:100%!important;min-width:auto!important;border-right:none!important;border-bottom:1px solid #e4e1dc!important;max-height:50vh;overflow-y:auto!important}
       .main-panel{flex:1!important}
-      .items-table-wrap{overflow-x:auto!important}
+      /* The order table becomes one block per line, so nothing runs off the side of a phone. */
+      .items-table-wrap{overflow-x:visible!important;padding:10px!important}
+      .items-table,.items-table tbody{display:block!important;width:100%!important}
+      .items-table thead{display:none!important}
+      .items-table tr{display:flex!important;flex-wrap:wrap;align-items:center;gap:2px 10px;padding:0 2px}
+      .items-table td{display:block;min-width:0;padding-top:4px!important;padding-bottom:4px!important}
+      .items-table td:empty,.items-table td.sc-kind{display:none!important}
+      .items-table tr.it-wide>td{flex:1 1 100%;padding-left:6px!important;padding-right:2px!important;overflow-wrap:anywhere}
+      .items-table tr.it-row{padding-top:8px}
+      .items-table td.it-sku{order:10;flex:1 1 0;font-size:15px!important;overflow-wrap:anywhere}
+      .items-table td.it-del{order:20;flex:0 0 auto}
+      .items-table td.it-type{order:30;flex:1 1 100%;padding-left:6px!important}
+      .items-table td.it-hinge{order:40;padding-left:6px!important}
+      .items-table td.it-fe{order:50}
+      .items-table td.it-qty{order:60}
+      /* unit, total and cost always share a line of their own under the controls */
+      .items-table tr.it-row::before{content:'';order:65;flex:0 0 100%;height:0}
+      .items-table td.it-unit{order:70;flex:1 1 0;min-width:0;text-align:right!important}
+      .items-table td.it-total{order:80;text-align:right!important;min-width:76px}
+      .items-table td.it-cost{order:90;text-align:right!important;min-width:76px}
+      .items-table tr.sc-row td.it-sku{flex:1 1 calc(100% - 90px);font-size:13px!important}
+      .items-table tr.sc-row td.it-qty{padding-left:16px!important}
+      .items-table tr.sc-row td.it-total,.items-table tr.sc-row td.it-cost{min-width:58px}
+      .items-table td.it-hinge::before,.items-table td.it-fe::before,.items-table tr.it-row td.it-unit::before,.items-table tr.it-row td.it-total::before,.items-table tr.it-row td.it-cost::before{display:block;font-size:9px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:#8a8580;text-align:inherit}
+      .items-table td.it-hinge::before{content:'Hinge';text-align:left}
+      .items-table td.it-fe::before{content:'Fin end';text-align:left}
+      .items-table tr.it-row td.it-unit::before{content:'Unit'}
+      .items-table tr.it-row td.it-total::before{content:'Total'}
+      .items-table tr.it-row td.it-cost::before{content:'Cost'}
+      .items-table select{width:auto!important;max-width:100%;min-height:34px;padding:4px 26px 4px 8px!important}
+      .items-table input{min-height:34px;min-width:0}
+      .items-table button{min-width:34px;min-height:34px;font-size:16px!important}
+      /* 16px keeps a phone from zooming the page when a field is tapped */
+      .main-panel input,.main-panel select,.main-panel textarea,.sidebar-panel input,.sidebar-panel select{font-size:16px!important}
       .order-header-row{flex-wrap:wrap!important}
       .mobile-catalog-toggle{display:inline-block!important}
     }
@@ -933,7 +966,7 @@ export default function App({ order, onBack, book: firstBook }) {
             </div>
           ) : (
             <div style={s.roomCard} className="items-table-wrap">
-              <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+              <table className="items-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
                 <thead>
                   <tr style={{ borderBottom: `2px solid ${C.border}` }}>
                     <th style={{ textAlign: 'left', padding: '6px 0', fontSize: 12, fontWeight: 600, color: C.textSec }}>Item</th>
@@ -969,6 +1002,7 @@ export default function App({ order, onBack, book: firstBook }) {
                     <React.Fragment key={item.id}>
                     {/* ── Cabinet row (clickable to select, draggable) ── */}
                     <tr
+                      className="it-row"
                       data-item-index={itemIndex}
                       draggable
                       onDragStart={(e) => handleDragStart(e, itemIndex)}
@@ -986,7 +1020,7 @@ export default function App({ order, onBack, book: firstBook }) {
                       }}
                       onClick={() => setSelectedItemId(isSelected ? null : item.id)}
                     >
-                      <td style={{ padding: '8px 0 8px 4px', fontSize: 13, fontWeight: 600 }}>
+                      <td className="it-sku" style={{ padding: '8px 0 8px 4px', fontSize: 13, fontWeight: 600 }}>
                         <span
                           ref={gripRef}
                           style={{ cursor: 'grab', padding: '4px 6px 4px 0', color: C.textTer, fontSize: 14, userSelect: 'none', touchAction: 'none' }}
@@ -996,36 +1030,36 @@ export default function App({ order, onBack, book: firstBook }) {
                         {item.sku}
                         {isSelected && <span style={{ fontSize: 10, color: C.accent, marginLeft: 6 }}>SELECTED</span>}
                       </td>
-                      <td style={{ padding: '8px 0', fontSize: 12, color: C.textSec }}>
+                      <td className="it-type" style={{ padding: '8px 0', fontSize: 12, color: C.textSec }}>
                         {item.catLabel}{item.line ? ` · ${item.line}` : ''}
                         {item.isSqm && <span style={{ color: C.accent, fontWeight: 600 }}> · per m²</span>}
                         {!item.isSqm && item.unit && <span style={{ color: C.accent, fontWeight: 600 }}> · {item.unit}</span>}
                         {item.flag && <span title="Confirm this row with Pronorm before quoting" style={{ color: C.danger, fontWeight: 700 }}> · CONFIRM</span>}
                       </td>
-                      <td style={{ textAlign: 'center', padding: '8px 0' }} onClick={e => e.stopPropagation()}>
+                      <td className="it-hinge" style={{ textAlign: 'center', padding: '8px 0' }} onClick={e => e.stopPropagation()}>
                         {!item.isSqm && (
-                          <select style={{ ...s.select, fontSize: 10, padding: '2px 18px 2px 4px', width: 48 }}
+                          <select aria-label="Hinge side" style={{ ...s.select, fontSize: 10, padding: '2px 18px 2px 4px', width: 48 }}
                             value={item.hinge || ''} onChange={e => updateItemProp(item.id, 'hinge', e.target.value)}>
                             {HINGE_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
                           </select>
                         )}
                       </td>
-                      <td style={{ textAlign: 'center', padding: '8px 0' }} onClick={e => e.stopPropagation()}>
+                      <td className="it-fe" style={{ textAlign: 'center', padding: '8px 0' }} onClick={e => e.stopPropagation()}>
                         {!item.isSqm && (
-                          <select style={{ ...s.select, fontSize: 10, padding: '2px 18px 2px 4px', width: 58, borderColor: item.finEnd ? C.gold : C.border }}
+                          <select aria-label="Finished end" style={{ ...s.select, fontSize: 10, padding: '2px 18px 2px 4px', width: 58, borderColor: item.finEnd ? C.gold : C.border }}
                             value={item.finEnd || ''} onChange={e => updateItemProp(item.id, 'finEnd', e.target.value)}>
                             {FE_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
                           </select>
                         )}
                       </td>
-                      <td style={{ textAlign: 'center', padding: '8px 0' }} onClick={e => e.stopPropagation()}>
+                      <td className="it-qty" style={{ textAlign: 'center', padding: '8px 0' }} onClick={e => e.stopPropagation()}>
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}>
-                          <button style={{ ...s.btn, padding: '2px 8px', fontSize: 11 }} onClick={() => updateQty(item.id, item.qty - 1, item.isSqm)}>−</button>
+                          <button aria-label="One fewer" style={{ ...s.btn, padding: '2px 8px', fontSize: 11 }} onClick={() => updateQty(item.id, item.qty - 1, item.isSqm)}>−</button>
                           <span style={{ fontSize: 13, fontWeight: 600, minWidth: 20, textAlign: 'center' }}>{item.qty}</span>
-                          <button style={{ ...s.btn, padding: '2px 8px', fontSize: 11 }} onClick={() => updateQty(item.id, item.qty + 1, item.isSqm)}>+</button>
+                          <button aria-label="One more" style={{ ...s.btn, padding: '2px 8px', fontSize: 11 }} onClick={() => updateQty(item.id, item.qty + 1, item.isSqm)}>+</button>
                         </div>
                       </td>
-                      <td style={{ textAlign: 'right', padding: '8px 0', fontSize: 13 }}>
+                      <td className="it-unit" style={{ textAlign: 'right', padding: '8px 0', fontSize: 13 }}>
                         {custom ? (
                           <span style={{ color: C.accent }}>{fmtPts(Number(item.customPts))}</span>
                         ) : (
@@ -1040,16 +1074,16 @@ export default function App({ order, onBack, book: firstBook }) {
                           </span>
                         )}
                       </td>
-                      <td style={{ textAlign: 'right', padding: '8px 0', fontSize: 13, fontWeight: 600 }}>{fmtPts(fullTotal)}</td>
-                      {showCost && <td style={{ textAlign: 'right', padding: '8px 0', fontSize: 13, color: C.success }}>{fmtCost(fullTotal, cf / 100)}</td>}
-                      <td onClick={e => e.stopPropagation()}>
-                        <button style={{ background: 'none', border: 'none', cursor: 'pointer', color: C.danger, fontSize: 14 }}
+                      <td className="it-total" style={{ textAlign: 'right', padding: '8px 0', fontSize: 13, fontWeight: 600 }}>{fmtPts(fullTotal)}</td>
+                      {showCost && <td className="it-cost" style={{ textAlign: 'right', padding: '8px 0', fontSize: 13, color: C.success }}>{fmtCost(fullTotal, cf / 100)}</td>}
+                      <td className="it-del" onClick={e => e.stopPropagation()}>
+                        <button aria-label={`Remove ${item.sku}`} style={{ background: 'none', border: 'none', cursor: 'pointer', color: C.danger, fontSize: 14 }}
                           onClick={() => updateQty(item.id, 0, item.isSqm)}>×</button>
                       </td>
                     </tr>
 
                     {/* ── Inline per-item Note ── */}
-                    <tr style={{
+                    <tr className="it-wide" style={{
                       borderBottom: (sizeRow || item.finEnd || attachedSCs.length > 0) ? 'none' : `1px solid ${C.borderLight}`,
                       background: isSelected ? 'rgba(74,111,165,0.06)' : 'transparent',
                       borderLeft: selBorder,
@@ -1070,7 +1104,7 @@ export default function App({ order, onBack, book: firstBook }) {
 
                     {/* ── What keeps this line from having a reliable price ── */}
                     {issues.length > 0 && (
-                      <tr data-testid="line-issue" style={{ background: 'rgba(194,64,64,0.06)', borderLeft: selBorder }}>
+                      <tr className="it-wide" data-testid="line-issue" style={{ background: 'rgba(194,64,64,0.06)', borderLeft: selBorder }}>
                         <td colSpan={showCost ? 9 : 8} style={{ padding: '3px 0 5px 20px', fontSize: 11, fontWeight: 600, color: C.danger }}>
                           {issues.map((t, k) => <div key={k}>⚠ {t}</div>)}
                         </td>
@@ -1079,7 +1113,7 @@ export default function App({ order, onBack, book: firstBook }) {
 
                     {/* ── Material (items priced by material) and size (items priced per m²) ── */}
                     {sizeRow && (
-                      <tr style={{ borderBottom: (item.finEnd || attachedSCs.length > 0) ? 'none' : `1px solid ${C.borderLight}`, background: isSelected ? 'rgba(74,111,165,0.06)' : 'transparent', borderLeft: selBorder }}>
+                      <tr className="it-wide" style={{ borderBottom: (item.finEnd || attachedSCs.length > 0) ? 'none' : `1px solid ${C.borderLight}`, background: isSelected ? 'rgba(74,111,165,0.06)' : 'transparent', borderLeft: selBorder }}>
                         <td colSpan={showCost ? 9 : 8} style={{ padding: '2px 0 8px 4px' }} onClick={e => e.stopPropagation()}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                             {byMaterial && (
@@ -1142,7 +1176,7 @@ export default function App({ order, onBack, book: firstBook }) {
                       const sides = item.finEnd === 'LR' ? 2 : 1;
                       const feSideLabel = item.finEnd === 'L' ? 'Left' : item.finEnd === 'R' ? 'Right' : 'Both (×2)';
                       return (
-                        <tr style={{
+                        <tr className="it-wide" style={{
                           borderBottom: attachedSCs.length > 0 ? 'none' : `1px solid ${C.borderLight}`,
                           background: isSelected ? 'rgba(176,141,76,0.06)' : 'rgba(176,141,76,0.03)',
                           borderLeft: selBorder,
@@ -1194,7 +1228,7 @@ export default function App({ order, onBack, book: firstBook }) {
 
                     {/* ── PG Override / Custom Pts row (when selected) ── */}
                     {isSelected && (item.kind === 'pg' || !item.isSqm) && (
-                      <tr style={{ borderBottom: attachedSCs.length > 0 ? 'none' : `1px solid ${C.borderLight}`, background: 'rgba(74,111,165,0.06)', borderLeft: selBorder }}>
+                      <tr className="it-wide" style={{ borderBottom: attachedSCs.length > 0 ? 'none' : `1px solid ${C.borderLight}`, background: 'rgba(74,111,165,0.06)', borderLeft: selBorder }}>
                         <td colSpan={showCost ? 9 : 8} style={{ padding: '4px 4px 6px 4px' }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
                             {item.kind === 'pg' && (<>
@@ -1241,33 +1275,33 @@ export default function App({ order, onBack, book: firstBook }) {
                       const isLast = scIdx === attachedSCs.length - 1;
                       return (
                       <React.Fragment key={sc.id}>
-                      <tr style={{
+                      <tr className="sc-row" style={{
                         borderBottom: (dimInfo || !isLast) ? 'none' : `1px solid ${C.borderLight}`,
                         background: isSelected ? 'rgba(74,111,165,0.08)' : 'rgba(74,111,165,0.03)',
                         borderLeft: selBorder,
                       }}>
-                        <td style={{ padding: '4px 0 4px 16px', fontSize: 12, fontWeight: 600, color: C.accent }}>
+                        <td className="it-sku" style={{ padding: '4px 0 4px 16px', fontSize: 12, fontWeight: 600, color: C.accent }}>
                           ↳ {sc.code}
                         </td>
-                        <td style={{ padding: '4px 0', fontSize: 11, color: C.textSec }}>Modification</td>
+                        <td className="sc-kind" style={{ padding: '4px 0', fontSize: 11, color: C.textSec }}>Modification</td>
                         <td></td><td></td>
-                        <td style={{ textAlign: 'center', padding: '4px 0' }}>
+                        <td className="it-qty" style={{ textAlign: 'center', padding: '4px 0' }}>
                           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}>
                             <button style={{ ...s.btn, padding: '1px 6px', fontSize: 10 }} onClick={() => updateAttachedSCQty(item.id, sc.id, sc.qty - 1)}>−</button>
                             <span style={{ fontSize: 12, fontWeight: 600, minWidth: 16, textAlign: 'center' }}>{sc.qty}</span>
                             <button style={{ ...s.btn, padding: '1px 6px', fontSize: 10 }} onClick={() => updateAttachedSCQty(item.id, sc.id, sc.qty + 1)}>+</button>
                           </div>
                         </td>
-                        <td style={{ textAlign: 'right', padding: '4px 0', fontSize: 12, color: scPts === null ? C.danger : undefined }}>{scPts === null ? 'no price' : fmtPts(scPts)}</td>
-                        <td style={{ textAlign: 'right', padding: '4px 0', fontSize: 12, fontWeight: 600, color: C.accent }}>{fmtPts((scPts || 0) * sc.qty)}</td>
-                        {showCost && <td style={{ textAlign: 'right', padding: '4px 0', fontSize: 12, color: C.success }}>{fmtCost((scPts || 0) * sc.qty, cf / 100)}</td>}
-                        <td>
-                          <button style={{ background: 'none', border: 'none', cursor: 'pointer', color: C.danger, fontSize: 12 }}
+                        <td className="it-unit" style={{ textAlign: 'right', padding: '4px 0', fontSize: 12, color: scPts === null ? C.danger : undefined }}>{scPts === null ? 'no price' : fmtPts(scPts)}</td>
+                        <td className="it-total" style={{ textAlign: 'right', padding: '4px 0', fontSize: 12, fontWeight: 600, color: C.accent }}>{fmtPts((scPts || 0) * sc.qty)}</td>
+                        {showCost && <td className="it-cost" style={{ textAlign: 'right', padding: '4px 0', fontSize: 12, color: C.success }}>{fmtCost((scPts || 0) * sc.qty, cf / 100)}</td>}
+                        <td className="it-del">
+                          <button aria-label={`Remove ${sc.code}`} style={{ background: 'none', border: 'none', cursor: 'pointer', color: C.danger, fontSize: 12 }}
                             onClick={() => updateAttachedSCQty(item.id, sc.id, 0)}>×</button>
                         </td>
                       </tr>
                       {dimInfo && (
-                        <tr style={{
+                        <tr className="it-wide" style={{
                           borderBottom: isLast ? `1px solid ${C.borderLight}` : 'none',
                           background: isSelected ? 'rgba(74,111,165,0.08)' : 'rgba(74,111,165,0.03)',
                           borderLeft: selBorder,
