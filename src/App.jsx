@@ -622,13 +622,20 @@ export default function App({ order, onBack, book: firstBook }) {
           <div style={{ marginTop: 8, fontSize: 11, color: C.textSec }} data-testid="price-book">
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <span style={{ fontWeight: 600 }}>Price book</span>
-              <select style={{ ...s.select, fontSize: 11, padding: '3px 22px 3px 6px' }} value={book.year} disabled={bookBusy}
-                onChange={e => changeBook(e.target.value)} aria-label="Price book">
-                {years.map(y => <option key={y} value={y}>{y}</option>)}
-              </select>
+              {years.length > 1 ? (
+                <select style={{ ...s.select, fontSize: 11, padding: '3px 22px 3px 6px' }} value={book.year} disabled={bookBusy}
+                  onChange={e => changeBook(e.target.value)} aria-label="Price book">
+                  {years.map(y => <option key={y} value={y}>{y}</option>)}
+                </select>
+              ) : <span style={{ fontWeight: 600, color: C.dark }}>{book.year}</span>}
               {bookBusy && <span>loading…</span>}
             </div>
             <div style={{ marginTop: 3 }}>For {bookPeriod(book.year)}.</div>
+            {new Date().getFullYear() < book.year && (
+              <div style={{ marginTop: 3, color: C.accent, fontWeight: 600 }} data-testid="early-book-note">
+                These are {book.year} prices. An order entered with Pronorm before 1 Jan {book.year} is invoiced at {book.year - 1} prices, which the Estimator no longer carries.
+              </div>
+            )}
             {book.year !== todayYear && (
               <div style={{ marginTop: 3, color: book.year < todayYear ? C.danger : C.accent, fontWeight: 600 }}>
                 {book.year < todayYear

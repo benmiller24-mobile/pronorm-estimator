@@ -29,12 +29,19 @@ const blank = (v) => v === null || v === undefined || v === '';
 
 /* ── Which book ── */
 
-/** File names in the price-book store look like 2027-1a2b3c4d.json; the newest upload of a year wins. */
-export function pickBookFiles(listing) {
+// The first sales year the Estimator prices with. Pronorm USA quotes from the 2027 book only: the 2026 book is
+// no longer used, although its file may still be in the store.
+export const FIRST_PRICE_YEAR = 2027;
+
+/**
+ * File names in the price-book store look like 2027-1a2b3c4d.json; the newest upload of a year wins.
+ * Books of years before FIRST_PRICE_YEAR are left out.
+ */
+export function pickBookFiles(listing, firstYear = FIRST_PRICE_YEAR) {
   const best = {};
   (listing || []).forEach((f) => {
     const m = /^(\d{4})-[0-9a-f]{8}\.json$/.exec(f.name || '');
-    if (!m) return;
+    if (!m || Number(m[1]) < firstYear) return;
     const stamp = f.created_at || f.updated_at || '';
     if (!best[m[1]] || stamp > best[m[1]].stamp) best[m[1]] = { name: f.name, stamp };
   });
@@ -56,7 +63,7 @@ export function yearForDate(years, date = new Date()) {
   return earlier.length ? earlier[earlier.length - 1] : sorted[0];
 }
 
-/** "orders entered 1 Jan – 31 Dec 2026" */
+/** "orders entered 1 Jan – 31 Dec 2027" */
 export function bookPeriod(year) {
   return `orders entered 1 Jan – 31 Dec ${year}`;
 }

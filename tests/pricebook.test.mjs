@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  GROUPS, decodePriceBook, pickBookFiles, yearForDate, findBookItem, materialsOf, materialPrice, chosenMaterial,
+  GROUPS, FIRST_PRICE_YEAR, decodePriceBook, pickBookFiles, yearForDate, findBookItem, materialsOf, materialPrice, chosenMaterial,
   unitPrice, areaOf, lineBaseTotal, specialPoints, lineSpecialTotal, sideHeights, sideDepths, sideOf, lineTotal,
   lineIssues, newLine, repriceRooms, clearRepriceMarks,
 } from '../src/pricebook.js';
@@ -59,8 +59,12 @@ assert.throws(() => decodePriceBook({ ...RAW, groups: ['0', '1'] }));
 checks += 2;
 
 // which book
-eq(pickBookFiles([{ name: '2026-0a1b2c3d.json', created_at: '2026-12-01' }, { name: '2026-ffffffff.json', created_at: '2026-12-12' },
-  { name: '2027-12345678.json', created_at: '2026-12-12' }, { name: 'notes.txt' }, { name: '2027.json' }]), { 2026: '2026-ffffffff.json', 2027: '2027-12345678.json' });
+const LISTING = [{ name: '2026-0a1b2c3d.json', created_at: '2026-12-01' }, { name: '2026-ffffffff.json', created_at: '2026-12-12' },
+  { name: '2027-12345678.json', created_at: '2026-12-12' }, { name: '2027-00000000.json', created_at: '2026-12-11' }, { name: 'notes.txt' }, { name: '2027.json' }];
+eq(pickBookFiles(LISTING, 2026), { 2026: '2026-ffffffff.json', 2027: '2027-12345678.json' }, 'the newest upload of each year');
+eq(FIRST_PRICE_YEAR, 2027);
+eq(pickBookFiles(LISTING), { 2027: '2027-12345678.json' }, 'the 2026 book is no longer used, even while its file is in the store');
+eq(yearForDate(Object.keys(pickBookFiles(LISTING)), new Date(2026, 11, 12)), 2027, 'in December 2026 the Estimator already prices from 2027');
 eq(yearForDate([2026, 2027], new Date(2026, 11, 31, 23, 59)), 2026, '31 Dec 2026 still uses the 2026 book');
 eq(yearForDate([2026, 2027], new Date(2027, 0, 1, 0, 0)), 2027, '1 Jan 2027 uses the 2027 book');
 eq(yearForDate([2026, 2027], new Date(2029, 5, 1)), 2027, 'after the last book: the last');

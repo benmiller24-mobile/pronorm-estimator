@@ -20,6 +20,8 @@ Each Pronorm sales year has one price-book file. The app fetches it after sign-i
 
 - A book applies to orders entered from 1 January to 31 December of its year. A new order uses the book that
   applies today; an order keeps the year it was priced with and says so when that year is over.
+- Pronorm USA quotes from the 2027 book on: `FIRST_PRICE_YEAR` in `src/pricebook.js` leaves earlier books out,
+  even while their files are in the store. Before 1 January 2027 the app says that these are 2027 prices.
 - A price is used only under the column the book prints it in. Where the book prints no price for a price group
   or material, the item is "not available" there. It is never 0 and never the neighbouring column. (Y-line
   units have no price group 5.)
