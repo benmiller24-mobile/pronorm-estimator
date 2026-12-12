@@ -1313,7 +1313,7 @@ export default function App({ order, onBack, book: firstBook }) {
 
           {/* Summary */}
           <div style={{ fontSize: 11, color: C.textTer, marginTop: 12 }}>
-            {grandCount} items · {rooms.length} room{rooms.length > 1 ? 's' : ''} · Price Book 09/2025 · Classic line excluded
+            {grandCount} items · {rooms.length} room{rooms.length > 1 ? 's' : ''} · {book.label} · classicline not included
           </div>
         </div>
       </div>
