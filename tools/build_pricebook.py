@@ -95,6 +95,9 @@ def category(row, legacy, usual):
         if 'filler' in t.lower():
             return 'Filler'
         return 'Accessory'
+    if book == 'Top-mounted units':
+        # the units that stand on the worktop, and the filler panels printed with them
+        return 'Filler' if row['d'].lower().startswith('filler panel') else 'Top-Mount'
     if book in ('Other', 'Handles') and old and old != 'Base-Std':
         # the books' headings did not place it ('Other'), or placed a unit under 'Handles' because its page title
         # mentions the handle fitting: the Estimator's earlier category for the order number (or its prefix) stands
